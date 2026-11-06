@@ -1,6 +1,16 @@
+mod comparison;
 mod llm;
 mod models;
 use tauri::Manager;
+
+#[tauri::command]
+async fn compare_translation(
+    settings: llm::Settings,
+    text: String,
+    target: llm::TargetLanguage,
+) -> Result<comparison::Trial, String> {
+    comparison::run(&settings, &text, target).await
+}
 
 #[tauri::command]
 async fn translate(
@@ -91,6 +101,7 @@ pub fn run() {
         .manage(models::ModelManager::default())
         .invoke_handler(tauri::generate_handler![
             translate,
+            compare_translation,
             list_models,
             start_ollama,
             running_models,

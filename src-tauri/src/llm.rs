@@ -3,6 +3,33 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 
+pub const PLAMO_MODELS: [&str; 2] = [
+    "hf.co/pfnet/plamo-3-translate-0.8b-GGUF:Q4_K_M",
+    "hf.co/pfnet/plamo-3-translate-2b-GGUF:Q4_K_M",
+];
+
+fn plamo_request(model: &str, text: &str, target: TargetLanguage) -> Value {
+    let lang = match target {
+        TargetLanguage::English => "en",
+        TargetLanguage::Chinese => "zh-hans",
+        TargetLanguage::Korean => "ko",
+    };
+    json!({
+        "model": model, "raw": true, "stream": false, "keep_alive": -1,
+        "prompt": format!("<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>{text}<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>{lang}<|plamo:msg|>"),
+        "options": {"temperature": 0, "num_ctx": 16384, "num_predict": 8192,
+            "stop": ["<|plamo:tag|>", "<|plamo:bos|>"]}
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasuredTranslation {
+    pub text: String,
+    pub elapsed_seconds: f64,
+    pub load_seconds: Option<f64>,
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
@@ -179,26 +206,65 @@ pub async fn translate(
     text: &str,
     target: TargetLanguage,
 ) -> Result<String, String> {
+    Ok(translate_measured(settings, text, target).await?.text)
+}
+
+pub async fn translate_measured(
+    settings: &Settings,
+    text: &str,
+    target: TargetLanguage,
+) -> Result<MeasuredTranslation, String> {
     if text.trim().is_empty() || text.chars().count() > 10_000 {
         return Err("原文は1〜10,000文字で入力してください。".into());
     }
     if settings.model.trim().is_empty() {
         return Err("モデルを選択、またはモデル名を入力してください。".into());
     }
-    let url = endpoint(settings, settings.provider.chat_path())?;
+    let plamo = matches!(settings.provider, Provider::Ollama)
+        && PLAMO_MODELS.contains(&settings.model.trim());
+    if plamo && text.contains("<|plamo:") {
+        return Err("原文にPLaMoの制御トークンが含まれています。取り除いてください。".into());
+    }
+    // Bound the input conservatively so Ollama cannot silently truncate long sources.
+    if plamo && text.len() > 7500 {
+        return Err(
+            "PLaMoでは原文をUTF-8で7,500バイト以内（日本語約2,500文字）に分割してください。".into(),
+        );
+    }
+    let url = endpoint(
+        settings,
+        if plamo {
+            "api/generate"
+        } else {
+            settings.provider.chat_path()
+        },
+    )?;
+    let request = if plamo {
+        plamo_request(settings.model.trim(), text, target)
+    } else {
+        settings
+            .provider
+            .request(settings.model.trim(), text, target)
+    };
+    let start = std::time::Instant::now();
     let response = client(settings)?
         .post(url)
-        .json(
-            &settings
-                .provider
-                .request(settings.model.trim(), text, target),
-        )
+        .json(&request)
         .send()
         .await
         .map_err(network_error)?;
-    settings
-        .provider
-        .translation(&response_json(response).await?)
+    let mut body = response_json(response).await?;
+    if plamo {
+        if body["done"] != true {
+            return Err("翻訳の完了を確認できませんでした。".into());
+        }
+        body["message"] = json!({"content": body["response"]});
+    }
+    Ok(MeasuredTranslation {
+        text: settings.provider.translation(&body)?,
+        elapsed_seconds: start.elapsed().as_secs_f64(),
+        load_seconds: body["load_duration"].as_u64().map(|n| n as f64 / 1e9),
+    })
 }
 
 pub async fn list_models(settings: &Settings) -> Result<Vec<String>, String> {
@@ -215,6 +281,40 @@ pub async fn list_models(settings: &Settings) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plamo_uses_raw_translation_format_for_all_languages() {
+        for model in PLAMO_MODELS {
+            for (target, code) in [
+                (TargetLanguage::English, "en"),
+                (TargetLanguage::Chinese, "zh-hans"),
+                (TargetLanguage::Korean, "ko"),
+            ] {
+                let body = plamo_request(model, "こんにちは\n世界", target);
+                assert_eq!(body["model"], model);
+                assert_eq!(body["raw"], true);
+                assert!(body.get("messages").is_none());
+                assert!(body["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .contains("こんにちは\n世界"));
+                assert!(body["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("{code}<|plamo:msg|>")));
+                assert_eq!(body["options"]["temperature"], 0);
+                assert_eq!(body["options"]["num_ctx"], 16384);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn plamo_rejects_oversize_and_control_tokens_before_network() {
+        let mut s = settings(Provider::Ollama);
+        s.model = PLAMO_MODELS[0].into();
+        for text in ["あ".repeat(2501), "<|plamo:tag|>output".into()] {
+            assert!(translate(&s, &text, TargetLanguage::English).await.is_err());
+        }
+    }
     fn settings(provider: Provider) -> Settings {
         Settings {
             provider,

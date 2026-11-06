@@ -101,3 +101,28 @@ Windows用インストーラーは `src-tauri/target/release/bundle/nsis/` に�
 - [Ollama: Pull model](https://docs.ollama.com/api/pull)
 - [Ollama: Model loading / keep_alive](https://docs.ollama.com/faq#how-do-i-keep-a-model-loaded-in-memory-or-make-it-unload-immediately)
 - [LM Studio: OpenAI互換API](https://lmstudio.ai/docs/developer/openai-compat)
+
+## PLaMo 3 Translate と比較機能（2026-11-06）
+
+Ollamaの推奨候補に、公式GGUF Q4_K_Mの0.8B（約0.57 GB）と2B（約1.81 GB）を追加しました。モデル管理で各候補を選んで個別にダウンロードしてください。
+
+- `hf.co/pfnet/plamo-3-translate-0.8b-GGUF:Q4_K_M`
+- `hf.co/pfnet/plamo-3-translate-2b-GGUF:Q4_K_M`
+
+この2つの正確なモデルIDをOllama接続で指定した場合、PFML3プロンプトを `/api/generate` の `raw: true` で送信します。日本語から英語 `en`、簡体字中国語 `zh-hans`、韓国語 `ko` に対応します。汎用チャットモデルの既存処理は維持しています。別名にしたモデルやOpenAI互換接続にはこの専用処理は適用しません。
+
+温度0、コンテキスト16,384トークン、生成上限8,192トークンで固定します。入力の切り捨てを避けるため、PLaMoの原文はUTF-8で7,500バイト以内（日本語約2,500文字）に制限し、それ以上は分割を案内します。制御トークンを含む原文も拒否します。生成上限に達した翻訳は成功として表示しません。
+
+原文を入力し、「PLaMo 0.8B / 2B を比較」→「6件の比較を開始」を押すと、同じ原文を2モデル×3言語で順次翻訳します。
+
+- 各試行前に両PLaMoを解放し、実行中モデルがないことを確認します。他のモデルは自動解放しません。他アプリのOllama利用を止め、他モデルを解放してください。
+- 初回待ち時間は翻訳HTTP要求から全文受信までの実時間です。モデル解放・サーバー起動・ダウンロード時間は含みません。最初のトークンまでの時間ではありません。OSのファイルキャッシュは消さないため、PC起動直後の完全なコールドスタートではありません。
+- 読み込み時間はOllamaの `load_duration`（ナノ秒）を秒に換算します。
+- メモリーは翻訳直後の `/api/ps` の対象モデル `size` と `size_vram` をMiB表示します。VRAMは内訳であり加算しません。プロセスの実測RSS、PC全体の使用量、ピーク値ではありません。未取得は0ではなく「取得不可」です。
+- 同じ言語の訳文を横並びで表示し、品質を5段階とメモで手動評価できます。自動の品質スコアではありません。
+- 各試行後はモデル解放を試みます。失敗時はエラーを表示して比較を止めます。中止ボタンは実行中の翻訳と解放が完了した後で停止します。
+- 原文スナップショット・訳文・評価はメモリー内のみで、設定保存の対象には含めません。「比較結果をクリア」または原文欄の「クリア」で削除します。再測定でも前回結果を置き換えます。
+
+モデル読み込みに失敗する場合は、PLaMo 3に対応したOllamaへの更新を確認してください。本実装のモックHTTPテストは実モデルの品質や実機性能を保証しません。
+
+公式資料：[PLaMo GGUFとPFML3](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF)、[Ollama生成API](https://docs.ollama.com/api/generate)、[実行中モデル情報](https://docs.ollama.com/api/ps)。個人・非商用は無償・登録不要、商用は売上等の条件と用途登録または別契約があります。[ライセンス案内](https://huggingface.co/pfnet/plamo-3-translate-0.8b#license)を確認してください。

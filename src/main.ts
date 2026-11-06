@@ -2,6 +2,7 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { defaults, loadSettings, saveSettings, type Provider, type Settings, type Target } from './settings';
 import './style.css';
 import { modelPresets, presetSelect } from './modelPresets';
+import { setupComparison } from './comparison';
 
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
   <header class="header">
@@ -13,7 +14,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       <div class="language-bar"><span class="source-language"><span class="language-symbol">あ</span>日本語<span class="muted">原文</span></span><span class="direction" aria-hidden="true">→</span><div class="target-picker" role="group" aria-label="翻訳先言語"><button type="button" data-target="english" aria-pressed="true" class="selected">英語</button><button type="button" data-target="chinese" aria-pressed="false">中国語<span>簡体字</span></button><button type="button" data-target="korean" aria-pressed="false">韓国語</button></div></div>
       <div class="editors">
         <div class="editor source"><div class="editor-heading"><label for="source">原文を入力</label><button id="clear" class="text-button" type="button">クリア</button></div><textarea id="source" spellcheck="false" placeholder="日本語を入力" aria-describedby="count"></textarea><div class="editor-footer"><span id="count">0 / 10,000文字</span><span>Ctrl + Enter で翻訳</span></div></div>
-        <div class="editor result"><div class="editor-heading"><label for="result" id="result-label">英語の翻訳</label><button id="copy" class="text-button" type="button" disabled>コピー</button></div><textarea id="result" readonly placeholder="翻訳結果" aria-labelledby="result-label"></textarea><div class="editor-footer"><span id="result-meta"></span><span id="result-count"></span></div></div>
+        <div class="editor result"><div class="editor-heading"><label for="result" id="result-label">英語の翻訳</label><button id="copy" class="text-button" type="button" disabled>コピー</button></div><textarea id="result" readonly placeholder="翻訳結果" aria-labelledby="result-label"></textarea><div class="editor-footer"><span id="result-meta"></span><span class="result-stats"><span id="translation-duration" role="status" title="モデルの読み込みと通信の待機時間を含みます"></span><span id="result-count"></span></span></div></div>
       </div>
       <div class="action-bar"><span id="active-model" class="model-summary">モデルを設定してください</span><button id="translate" class="primary" type="button" disabled>翻訳する <span aria-hidden="true">↗</span></button></div>
     </section>
@@ -26,6 +27,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       <div class="model-actions"><span id="running-models">実行状態: 未確認</span><div><button id="load-model" class="secondary" type="button">選択モデルを読み込む</button><button id="unload-model" class="secondary" type="button">メモリーから解放</button></div></div>
       <p id="model-status" class="status" role="status"></p>
     </section>
+    <section id="comparison-host"></section>
   </main>`;
 
 function element<T extends HTMLElement>(id: string): T {
@@ -67,6 +69,7 @@ function update() {
   translateButton.disabled = busy || managing || fetching || !source.value.trim() || count > 10000 || !model.value.trim();
   element('active-model').textContent = model.value.trim() ? `${provider.value === 'ollama' ? 'Ollama' : 'OpenAI互換'} · ${model.value.trim()}` : 'モデル未選択';
   updateModelControls();
+  comparison.update(busy || managing || fetching);
   if (result.value && (translatedSource !== source.value || translatedTarget !== target)) {
     element('result-meta').textContent = '原文または言語が変更されています。再翻訳してください。';
   }
@@ -97,6 +100,7 @@ model.addEventListener('input', () => { settingsRevision++; update(); });
 timeout.addEventListener('input', () => { settingsRevision++; });
 source.addEventListener('input', update);
 element('clear').addEventListener('click', () => {
+  comparison.clear();
   source.value = '';
   result.value = '';
   translatedSource = '';
@@ -104,6 +108,7 @@ element('clear').addEventListener('click', () => {
   copyButton.disabled = true;
   element('result-meta').textContent = '';
   element('result-count').textContent = '';
+  element('translation-duration').textContent = '';
   notify('');
   update();
   source.focus();
@@ -170,17 +175,20 @@ async function translate() {
   element('result-label').textContent = `${targetNames[language]}の翻訳`;
   element('result-meta').textContent = '翻訳中…';
   element('result-count').textContent = '';
+  element('translation-duration').textContent = '';
   result.setAttribute('aria-busy', 'true');
   notify('翻訳中です。初回はモデルの読み込みに時間がかかることがあります。');
   update();
   const start = performance.now();
   try {
     const output = await invoke<string>('translate', { settings, text: input, target: language });
+    const elapsedSeconds = (performance.now() - start) / 1000;
     result.value = output;
     translatedSource = input;
     translatedTarget = language;
     copyButton.disabled = false;
-    element('result-meta').textContent = `${settings.model} · ${((performance.now() - start) / 1000).toFixed(1)}秒`;
+    element('result-meta').textContent = settings.model;
+    element('translation-duration').textContent = `翻訳時間: ${elapsedSeconds.toFixed(1)}秒`;
     element('result-count').textContent = `${[...output].length.toLocaleString()}文字`;
     if (settings.provider === 'ollama') void refreshRunning();
     notify(revision === settingsRevision ? '翻訳が完了しました。' : '翻訳が完了しました。変更したモデル設定は次回の翻訳から適用されます。');
@@ -331,5 +339,13 @@ for (const [id, loaded] of [['load-model', true], ['unload-model', false]] as co
     });
   });
 }
+const comparison = setupComparison(element('comparison-host'), readSettings, source, locked => {
+  managing = locked;
+  source.readOnly = locked;
+  element<HTMLButtonElement>('clear').disabled = locked;
+  document.querySelectorAll<HTMLButtonElement>('[data-target]').forEach(button => { button.disabled = locked; });
+  update();
+  if (!locked) void refreshRunning();
+});
 if (!isTauri()) notify('翻訳・モデル管理はデスクトップ版で利用できます。');
 update();
